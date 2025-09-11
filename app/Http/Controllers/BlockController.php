@@ -15,26 +15,24 @@ class BlockController extends Controller
         // Titles per block (edit as needed)
         $titlesByBlock = [
             'a' => [
-                'Galeri Tekstil',
-                'Galeri Adat',
-                'Galeri Menteri Besar',
-                'Galeri Kraf',
-                'Galeri Sejarah',
-                'Galeri Diraja',
+                'Textile Gallery',
+                'Crafts Gallery',
+                'Historical Gallery',
+                'Royalty Gallery',
                 'Foyer',
             ],
             'b' => [
-                'Galeri Ilmu Kejadian',
-                'Galeri Islam',
+                'Temporary Gallery',
+                'Nature Rescources and Economy Gallery',
             ],
             'c' => [
-                'Galeri Sementara',
-                'Galeri Petroleum',
+                'Islamic Gallery',
+                'Petroleum Gallery',
             ],
             'd' => [
                 // Typo in prompt looked like "Gelari Generai Muda".
                 // If you meant "Galeri Generasi Muda", change it here:
-                'Galeri Generasi Muda',
+                // 'Galeri Generasi Muda',
             ],
         ];
 
