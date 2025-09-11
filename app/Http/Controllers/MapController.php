@@ -7,70 +7,180 @@ use Illuminate\Support\Facades\DB;
 
 class MapController extends Controller
 {
+    // app/Http/Controllers/MapController.php
     public function show(string $slug = 'groundfloor')
     {
-        $floor = DB::table('floors')->where('slug', $slug)->first();
+        $floor = \DB::table('floors')->where('slug', $slug)->first();
         abort_unless($floor, 404);
 
-        $floors = DB::table('floors')->orderBy('sort_order')->get();
-        $areas  = DB::table('areas')->where('floor_id', $floor->id)->where('is_active', 1)->orderBy('name')->get();
+        $floors = \DB::table('floors')->orderBy('sort_order')->get();
 
-        $currentCp = null; $destCp = null; $pathIds = [];
-        $segmentsByFloor = []; $currentDot = null; $destDot = null;
+        $areas  = \DB::table('areas')
+            ->where('floor_id', $floor->id)
+            ->where('is_active', 1)
+            ->orderBy('name')
+            ->get();
 
-        $currentId = session('nav.current_id');     // set by QR / manual set / fallback
-        $destSlug  = session('nav.dest_slug');      // set by Navigate
-        if ($currentId) $currentCp = DB::table('checkpoints')->find($currentId);
-        if ($destSlug)  $destCp    = DB::table('checkpoints')->where('slug', $destSlug)->first();
+        // ---- session state
+        $currentCp = null; $destCp = null;
+        $currentDot = null; $destDot = null;
 
-        if ($currentCp) $currentDot = ['x' => $currentCp->x, 'y' => $currentCp->y];
-        if ($destCp)    $destDot    = ['x' => $destCp->x,    'y' => $destCp->y];
+        $currentId = session('nav.current_id');
+        $destSlug  = session('nav.dest_slug');
 
-        // Build graph and segments
-        $nodes = collect(); $adj = [];
+        if ($currentId) $currentCp = \DB::table('checkpoints')->find($currentId);
+        if ($destSlug)  $destCp    = \DB::table('checkpoints')->where('slug', $destSlug)->first();
+
+        if ($currentCp) $currentDot = ['x'=>$currentCp->x, 'y'=>$currentCp->y];
+        if ($destCp)    $destDot    = ['x'=>$destCp->x,    'y'=>$destCp->y];
+
+        // ---- route computation containers
+        $segmentsByFloor = [];            // floor_id => ["x1,y1 x2,y2", ...]
+        $routeCpsByFloor = [];            // floor_id => [cp, cp, ...]
+        $blinkSegmentPointsByFloor = [];  // floor_id => "x1,y1 x2,y2" (trimmed)
+        $routeStepIndex = [];             // checkpoint_id => global step number (1..N)
+        $nextCp = null;                   // next checkpoint after current along path
+        $nextInstruction = null;          // human instruction text
+        $ttsSteps = [];                   // array of short voice lines (we'll speak the first one)
+
+        // ---- build graph & path if both ends are known
         if ($currentCp && $destCp) {
             [$nodes, $adj] = $this->buildGraph();
             $pathIds = $this->dijkstra($adj, $currentCp->id, $destCp->id);
 
+            // global step numbers (1-based)
+            foreach ($pathIds as $i => $id) {
+                $routeStepIndex[$id] = $i + 1;
+            }
+
+            // collect segments per floor + list of route checkpoints per floor
             for ($i = 0; $i < count($pathIds) - 1; $i++) {
-                $a = $nodes[$pathIds[$i]] ?? null;
+                $a = $nodes[$pathIds[$i]]   ?? null;
                 $b = $nodes[$pathIds[$i+1]] ?? null;
                 if (!$a || !$b) continue;
-                if ($a->floor_id !== $b->floor_id) continue;
-                $segmentsByFloor[$a->floor_id] = ($segmentsByFloor[$a->floor_id] ?? []);
-                $segmentsByFloor[$a->floor_id][] = "{$a->x},{$a->y} {$b->x},{$b->y}";
-            }
-        }
 
-        // NEW: figure out the immediate "next step"
-        $nextCp = null; $nextInstruction = null;
-        if ($currentCp && $destCp && $pathIds) {
+                // collect route cps (ensure uniqueness & order)
+                $routeCpsByFloor[$a->floor_id] = $routeCpsByFloor[$a->floor_id] ?? [];
+                if (empty($routeCpsByFloor[$a->floor_id]) || end($routeCpsByFloor[$a->floor_id])->id !== $a->id) {
+                    $routeCpsByFloor[$a->floor_id][] = $a;
+                }
+                $routeCpsByFloor[$b->floor_id] = $routeCpsByFloor[$b->floor_id] ?? [];
+                if (empty($routeCpsByFloor[$b->floor_id]) || end($routeCpsByFloor[$b->floor_id])->id !== $b->id) {
+                    $routeCpsByFloor[$b->floor_id][] = $b;
+                }
+
+                // draw only same-floor segments for the baseline
+                if ($a->floor_id === $b->floor_id) {
+                    $segmentsByFloor[$a->floor_id] = ($segmentsByFloor[$a->floor_id] ?? []);
+                    $segmentsByFloor[$a->floor_id][] = "{$a->x},{$a->y} {$b->x},{$b->y}";
+                }
+            }
+
+            // find next checkpoint after current & highlight the first leg on same floor
             $idx = array_search($currentCp->id, $pathIds, true);
             if ($idx !== false && $idx < count($pathIds) - 1) {
-                $nextId = $pathIds[$idx + 1];
-                $nextCp = $nodes[$nextId] ?? null;
+                $nextCp = $nodes[$pathIds[$idx + 1]] ?? null;
+
                 if ($nextCp) {
+                    // Cross-floor? tell user to move floors
                     if ($nextCp->floor_id !== $currentCp->floor_id) {
-                        $nextFloorName = DB::table('floors')->where('id', $nextCp->floor_id)->value('name') ?? 'next floor';
-                        $nextInstruction = "Use the stairs/lift to reach {$nextFloorName}, then scan the QR there.";
+                        $nextFloor = \DB::table('floors')->where('id', $nextCp->floor_id)->first();
+                        $nextFloorName = $nextFloor->name ?? 'next floor';
+                        $nextInstruction = "Use the stairs or lift to reach {$nextFloorName}, then scan the QR there.";
+                        $ttsSteps[] = "Use the stairs or lift to reach {$nextFloorName}.";
                     } else {
+                        // Same-floor: trim the end of the blinking segment so the arrow doesn't touch the next checkpoint
                         $nextInstruction = "Walk to {$nextCp->name} and scan the QR there.";
+
+                        $x1 = (float)$currentCp->x;  $y1 = (float)$currentCp->y;
+                        $x2 = (float)$nextCp->x;     $y2 = (float)$nextCp->y;
+                        $dx = $x2 - $x1; $dy = $y2 - $y1;
+                        $len = sqrt($dx*$dx + $dy*$dy);
+                        $gapPx = 14.0;
+
+                        if ($len > 0) {
+                            $ux = $dx / $len; $uy = $dy / $len;   // unit vector
+                            $trim = min($gapPx, max(0.0, $len - 1.0)); // avoid over-trimming
+                            $tx = $x2 - $ux * $trim;
+                            $ty = $y2 - $uy * $trim;
+                            $blinkSegmentPointsByFloor[$currentCp->floor_id] = sprintf('%.0f,%.0f %.0f,%.0f', $x1, $y1, $tx, $ty);
+                        }
+
+                        // Build a concise voice line for the first leg.
+                        // Optionally hint about the next turn if we have one more segment.
+                        $line = "Walk to {$nextCp->name}.";
+                        if ($idx + 2 < count($pathIds)) {
+                            $b = $nodes[$pathIds[$idx + 1]];      // next
+                            $c = $nodes[$pathIds[$idx + 2]];      // next after next
+                            // only attempt turn if same floor
+                            if ($b && $c && $b->floor_id === $c->floor_id) {
+                                $ax = $currentCp->x; $ay = $currentCp->y;
+                                $bx = $b->x; $by = $b->y;
+                                $cx = $c->x; $cy = $c->y;
+                                $turn = $this->turnHint($ax,$ay,$bx,$by,$cx,$cy);
+                                if ($turn) $line .= " Then {$turn}.";
+                            }
+                        }
+                        $ttsSteps[] = $line;
                     }
                 }
             }
+
+            // If the current is already the destination, say arrived.
+            if (!empty($pathIds) && end($pathIds) === $currentCp->id) {
+                $ttsSteps = ["You have arrived at {$destCp->name}."]; // overrides
+                $nextInstruction = "You have arrived at {$destCp->name}.";
+            }
         }
 
-        // NEW: for the "I'm here" dropdown — checkpoints on this floor
-        $floorCheckpoints = DB::table('checkpoints')
+        // ---- all checkpoints on this floor (for context & dropdown)
+        $floorCheckpoints = \DB::table('checkpoints')
             ->where('floor_id', $floor->id)
             ->orderBy('name')
-            ->get(['slug','name']);
+            ->get(['id','slug','name','x','y','type']);
+
+        // choose a reasonable TTS language; swap to 'ms-MY' if you record Malay names
+        $ttsLang = 'en-US';
 
         return view('map.show', compact(
-            'floor','floors','areas','segmentsByFloor','currentDot','destDot','currentCp','destCp',
-            'nextCp','nextInstruction','floorCheckpoints' // NEW
+            'floor','floors','areas',
+            'segmentsByFloor','routeCpsByFloor','blinkSegmentPointsByFloor',
+            'currentDot','destDot','currentCp','destCp',
+            'nextCp','nextInstruction','floorCheckpoints','routeStepIndex',
+            'ttsSteps','ttsLang'
         ));
     }
+
+    /**
+     * Small helper: hint a turn direction at the middle point (b) between (a)->(b)->(c).
+     * Returns 'turn left', 'turn right', or 'continue straight' (or '' if unknown).
+     */
+    private function turnHint($ax,$ay,$bx,$by,$cx,$cy): string
+    {
+        $v1x = $bx - $ax; $v1y = $by - $ay;
+        $v2x = $cx - $bx; $v2y = $cy - $by;
+
+        $len1 = sqrt($v1x*$v1x + $v1y*$v1y);
+        $len2 = sqrt($v2x*$v2x + $v2y*$v2y);
+        if ($len1 == 0 || $len2 == 0) return '';
+
+        // normalize
+        $v1x /= $len1; $v1y /= $len1;
+        $v2x /= $len2; $v2y /= $len2;
+
+        // signed angle (radians) using atan2 of cross and dot
+        $cross = $v1x*$v2y - $v1y*$v2x;
+        $dot   = $v1x*$v2x + $v1y*$v2y;
+        $angle = atan2($cross, $dot) * 180.0 / M_PI; // degrees
+
+        // thresholds (tune as you like)
+        if (abs($angle) < 25) return 'continue straight';
+        if ($angle > 0)       return 'turn left';
+        return 'turn right';
+    }
+
+
+
 
 
     // ----- Helpers: graph + Dijkstra -----
