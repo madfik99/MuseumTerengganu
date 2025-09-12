@@ -13,16 +13,19 @@
     </a>
   @endif
 
-  {{-- Floor tabs --}}
-  <ul class="nav nav-pills mb-3">
-    @foreach($floors as $f)
-      <li class="nav-item">
-        <a class="nav-link {{ $f->id === $floor->id ? 'active' : '' }}" href="{{ route('map.show', $f->slug) }}">
-          {{ $f->name }}
-        </a>
-      </li>
-    @endforeach
-  </ul>
+  {{-- Top bar: floor tabs + Scan QR --}}
+  <div class="d-flex align-items-center justify-content-between mb-3 flex-wrap gap-2">
+    <ul class="nav nav-pills">
+      @foreach($floors as $f)
+        <li class="nav-item">
+          <a class="nav-link {{ $f->id === $floor->id ? 'active' : '' }}" href="{{ route('map.show', $f->slug) }}">
+            {{ $f->name }}
+          </a>
+        </li>
+      @endforeach
+    </ul>
+    <a href="{{ route('nav.scan') }}" class="btn btn-outline-primary btn-sm">Scan QR</a>
+  </div>
 
   @if(session('status'))
     <div class="alert alert-info mb-3">{{ session('status') }}</div>
@@ -37,7 +40,7 @@
                viewBox="0 0 {{ $floor->width }} {{ $floor->height }}"
                class="w-100 h-100" role="img" aria-label="{{ $floor->name }}">
 
-            {{-- Arrowhead for the animated first leg --}}
+            {{-- Arrowhead for animated first leg --}}
             <defs>
               <marker id="arrow-next"
                       markerWidth="4" markerHeight="4"
@@ -48,32 +51,27 @@
               </marker>
             </defs>
 
-            {{-- Background plan --}}
+            {{-- Background --}}
             <image href="{{ asset($floor->image_path) }}"
                    x="0" y="0" width="{{ $floor->width }}" height="{{ $floor->height }}"
                    preserveAspectRatio="xMidYMid meet" />
 
-            {{-- Hotspots (areas) --}}
+            {{-- Hotspots --}}
             <g class="hotspots">
               @foreach($areas as $a)
                 @php $href = $a->href ?: '#'; @endphp
                 <a href="{{ $href }}" aria-label="{{ $a->name }}">
                   @switch($a->shape)
-                    @case('rect')
-                      <rect class="hotspot" x="{{ $a->x }}" y="{{ $a->y }}" width="{{ $a->width }}" height="{{ $a->height }}" />
-                      @break
-                    @case('path')
-                      <path class="hotspot" d="{{ $a->d }}" />
-                      @break
-                    @default
-                      <polygon class="hotspot" points="{{ $a->points }}" />
+                    @case('rect') <rect class="hotspot" x="{{ $a->x }}" y="{{ $a->y }}" width="{{ $a->width }}" height="{{ $a->height }}" /> @break
+                    @case('path') <path class="hotspot" d="{{ $a->d }}" /> @break
+                    @default      <polygon class="hotspot" points="{{ $a->points }}" />
                   @endswitch
                   <title>{{ $a->name }}</title>
                 </a>
               @endforeach
             </g>
 
-            {{-- Faint markers for ALL checkpoints on this floor (context) --}}
+            {{-- All checkpoints on this floor (faint) --}}
             <g class="floor-cp">
               @foreach($floorCheckpoints as $cp)
                 <g transform="translate({{ $cp->x }}, {{ $cp->y }})">
@@ -82,7 +80,7 @@
               @endforeach
             </g>
 
-            {{-- ROUTE: static dotted baseline for this floor --}}
+            {{-- ROUTE baseline (dotted) --}}
             <g class="route-layer">
               @if(!empty($segmentsByFloor[$floor->id]))
                 @php
@@ -101,14 +99,14 @@
                 @endif
               @endif
 
-              {{-- HIGHLIGHTED FIRST LEG: animated dotted with ARROWHEAD (current -> next) --}}
+              {{-- Animated first leg (current -> next) --}}
               @if(!empty($blinkSegmentPointsByFloor[$floor->id]))
                 <polyline class="route march-line"
                           points="{{ $blinkSegmentPointsByFloor[$floor->id] }}"
                           marker-end="url(#arrow-next)" />
               @endif
 
-              {{-- Numbered markers on route checkpoints for this floor (global numbering) --}}
+              {{-- Numbered route checkpoints (global numbering) --}}
               @if(!empty($routeCpsByFloor[$floor->id]))
                 @foreach($routeCpsByFloor[$floor->id] as $rcp)
                   <g transform="translate({{ $rcp->x }}, {{ $rcp->y }})" class="route-cp">
@@ -120,7 +118,7 @@
                 @endforeach
               @endif
 
-              {{-- CURRENT (blinking) + label BELOW --}}
+              {{-- CURRENT (blinking) --}}
               @if($currentDot && $currentCp && $currentCp->floor_id === $floor->id)
                 <g>
                   <circle class="current blink" cx="{{ $currentDot['x'] }}" cy="{{ $currentDot['y'] }}" r="9" />
@@ -156,7 +154,7 @@
           </div>
           <button id="voiceReplay" class="btn btn-sm btn-outline-primary" type="button">Replay</button>
 
-          {{-- Manual "I'm here" setter (for testing without QR) --}}
+          {{-- Manual "I'm here" setter --}}
           <form method="POST" action="{{ route('nav.set') }}" class="d-flex gap-2 ms-3">
             @csrf
             <select name="slug" class="form-select form-select-sm">
@@ -189,7 +187,8 @@
   </div>
 </section>
 
-{{-- VOICE (Web Speech API) --}}
+{{-- VOICE (auto-speak on ?s=1 or after QR) --}}
+<div id="voice-nudge" class="voice-nudge d-none">🔊 Tap to enable voice guidance</div>
 <script>
 (function() {
   const steps = @json($ttsSteps ?? []);
@@ -197,119 +196,121 @@
 
   const toggle = document.getElementById('voiceToggle');
   const replay = document.getElementById('voiceReplay');
+  const nudge  = document.getElementById('voice-nudge');
 
-  // persist user choice
-  const key = 'map_voice_enabled';
-  const saved = localStorage.getItem(key);
-  toggle.checked = saved === '1';
+  const enabledKey  = 'map_voice_enabled';
+  const unlockedKey = 'map_voice_unlocked';
+
+  // Want to auto-speak? (from nav/qr/scan we append s=1)
+  const params = new URLSearchParams(window.location.search);
+  const wantSpeak = params.has('s') || params.get('speak') === '1';
+
+  // Restore state
+  const wasEnabled  = localStorage.getItem(enabledKey) === '1';
+  let   isUnlocked  = sessionStorage.getItem(unlockedKey) === '1';
+
+  // If asked to speak, default enable voice for the user
+  const enableNow = wasEnabled || wantSpeak;
+  localStorage.setItem(enabledKey, enableNow ? '1' : '0');
+  toggle.checked = enableNow;
 
   function speak(text) {
-    if (!('speechSynthesis' in window)) {
-      console.warn('SpeechSynthesis not supported');
-      return;
-    }
+    if (!text) return;
+    if (!('speechSynthesis' in window)) return;
     window.speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance(text);
-    u.lang = lang;
-    u.rate = 1;     // speed
-    u.pitch = 1;    // tone
-    u.volume = 1;
 
-    // try to pick a matching voice (optional)
-    const pickVoice = () => {
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang   = lang; u.rate = 1; u.pitch = 1; u.volume = 1;
+
+    function pickVoiceAndSpeak() {
       const voices = window.speechSynthesis.getVoices() || [];
-      let v = voices.find(v => v.lang === lang) ||
-              voices.find(v => v.lang && v.lang.startsWith(lang.split('-')[0])) ||
-              voices.find(v => /en-/i.test(v.lang)) ||
-              voices[0];
+      let v = voices.find(v => v.lang === lang)
+           || voices.find(v => v.lang && v.lang.startsWith(lang.split('-')[0]))
+           || voices.find(v => /en-/i.test(v.lang))
+           || voices[0];
       if (v) u.voice = v;
       window.speechSynthesis.speak(u);
-    };
+    }
+
     if (window.speechSynthesis.getVoices().length === 0) {
-      window.speechSynthesis.onvoiceschanged = pickVoice;
+      window.speechSynthesis.onvoiceschanged = pickVoiceAndSpeak;
     } else {
-      pickVoice();
+      pickVoiceAndSpeak();
     }
   }
 
-  // Speak first step on user request (toggle or replay)
+  // Unlock on first real gesture
+  ['click','touchstart','keydown'].forEach(evt => {
+    document.addEventListener(evt, () => {
+      sessionStorage.setItem(unlockedKey, '1');
+      isUnlocked = true;
+      if (!nudge.classList.contains('d-none') && toggle.checked && steps.length) {
+        nudge.classList.add('d-none');
+        speak(steps[0]);
+      }
+    }, { once:true, capture:true });
+  });
+
+  // Toggle & replay
   toggle.addEventListener('change', () => {
-    localStorage.setItem(key, toggle.checked ? '1' : '0');
-    if (toggle.checked && steps.length > 0) {
-      speak(steps[0]);
+    localStorage.setItem(enabledKey, toggle.checked ? '1' : '0');
+    if (toggle.checked) {
+      sessionStorage.setItem(unlockedKey, '1');
+      isUnlocked = true;
+      if (steps.length) speak(steps[0]);
     } else {
       window.speechSynthesis.cancel();
     }
   });
-
   replay.addEventListener('click', () => {
-    if (toggle.checked && steps.length > 0) speak(steps[0]);
+    if (toggle.checked && steps.length) speak(steps[0]);
   });
 
-  // Tip: browsers require user interaction before TTS; so we do not auto-play on load.
-  // Once user enables the switch, we speak the next step immediately.
-
+  // Try to auto-speak on load if enabled + unlocked
+  function tryAutoSpeakOnce() {
+    if (!toggle.checked || !steps.length) return;
+    if (isUnlocked) {
+      setTimeout(() => speak(steps[0]), 120);
+    } else if (wantSpeak) {
+      // Show a one-tap nudge if the browser blocks autoplay (external camera QR case)
+      nudge.classList.remove('d-none');
+    }
+  }
+  window.addEventListener('pageshow', tryAutoSpeakOnce);
+  if (document.visibilityState === 'visible') tryAutoSpeakOnce();
 })();
 </script>
 
 <style>
   /* hotspots */
-  .hotspots .hotspot {
-    fill: rgba(0,0,0,0);
-    stroke: rgba(0,0,0,0.28);
-    stroke-width: 2;
-    cursor: pointer;
-    transition: fill .15s ease, stroke .15s ease;
-  }
-  .hotspots a:hover .hotspot,
-  .hotspots a:focus .hotspot {
-    fill: rgba(13,110,253,.18);
-    stroke: rgba(13,110,253,.85);
-  }
+  .hotspots .hotspot { fill: rgba(0,0,0,0); stroke: rgba(0,0,0,0.28); stroke-width: 2; cursor: pointer; transition: fill .15s, stroke .15s; }
+  .hotspots a:hover .hotspot, .hotspots a:focus .hotspot { fill: rgba(13,110,253,.18); stroke: rgba(13,110,253,.85); }
 
-  /* faint floor checkpoints for context */
+  /* faint checkpoints */
   .cp-faint { fill:#6c757d; opacity:.35; }
 
-  /* static dotted route (entire path on this floor) */
-  .route-layer .route.dotted {
-    fill: none;
-    stroke: #198754;            /* green */
-    stroke-width: 6;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-    pointer-events: none;
-    stroke-dasharray: 1 14;     /* dot gap */
-    opacity: 0.5;               /* make base path a bit fainter */
-  }
+  /* dotted route */
+  .route-layer .route.dotted { fill:none; stroke:#198754; stroke-width:6; stroke-linecap:round; stroke-linejoin:round; pointer-events:none; stroke-dasharray:1 14; opacity:.5; }
+  .route-layer .march-line   { fill:none; stroke:#198754; stroke-width:6; stroke-linecap:round; stroke-linejoin:round; pointer-events:none; stroke-dasharray:1 14; animation:march .9s linear infinite; }
 
-  /* animated first leg (current -> next) with arrowhead */
-  .route-layer .march-line {
-    fill: none;
-    stroke: #198754;
-    stroke-width: 6;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-    pointer-events: none;
-    stroke-dasharray: 1 14;        /* same dot pattern */
-    animation: march 0.9s linear infinite;
-  }
-
-  /* numbered route checkpoints (global numbering) */
-  .route-cp .route-cp-dot { fill:#ffffff; stroke:#198754; stroke-width:3; }
-  .route-cp .route-cp-num { font-size:11px; fill:#198754; font-weight:700; text-shadow: 0 1px 0 #fff; }
+  /* numbered route checkpoints */
+  .route-cp .route-cp-dot { fill:#fff; stroke:#198754; stroke-width:3; }
+  .route-cp .route-cp-num { font-size:11px; fill:#198754; font-weight:700; text-shadow:0 1px 0 #fff; }
 
   /* markers */
-  .route-layer .current, .route-layer .dest {
-    stroke:#fff; stroke-width:2; pointer-events:none;
-  }
-  .route-layer .current { fill:#dc3545; }   /* red */
-  .route-layer .dest    { fill:#0d6efd; }   /* blue */
+  .route-layer .current, .route-layer .dest { stroke:#fff; stroke-width:2; pointer-events:none; }
+  .route-layer .current { fill:#dc3545; }
+  .route-layer .dest    { fill:#0d6efd; }
 
-  /* blink for current marker */
+  /* blink for current */
   .blink { animation: blink 1s steps(2, start) infinite; }
 
+  /* voice nudge */
+  .voice-nudge { position: fixed; inset:auto 16px 16px 16px; background:#0d6efd; color:#fff; padding:10px 14px; border-radius:12px; box-shadow:0 6px 20px rgba(0,0,0,.2); text-align:center; font-weight:600; z-index: 9999; }
+  .d-none { display:none !important; }
+
   /* animations */
-  @keyframes march { to { stroke-dashoffset: -15; } } /* moves dots toward next checkpoint */
+  @keyframes march { to { stroke-dashoffset: -15; } }
   @keyframes blink { to { opacity: 0; } }
 
   @media (prefers-reduced-motion: reduce) {

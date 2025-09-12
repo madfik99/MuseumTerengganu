@@ -43,6 +43,9 @@
     <a href="{{ url('/') }}" class="btn btn-primary btn-lg mt-5">
       Home
     </a>
+    <a href="{{ route('admin.qrs') }}" class="btn btn-danger btn-lg mt-5">
+      QR PAGE
+    </a>
 
 </section>
 @endsection

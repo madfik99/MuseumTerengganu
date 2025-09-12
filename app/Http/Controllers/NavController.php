@@ -2,21 +2,18 @@
 
 namespace App\Http\Controllers;
 
-use Illuminate\Support\Facades\DB;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 
 class NavController extends Controller
 {
-
+    // Existing: start navigating to a destination (kept as you have)
     public function to(string $block, string $slug)
     {
-        // 1) Find the destination checkpoint (must exist, same slug as gallery)
         $dest = DB::table('checkpoints')->where('slug', $slug)->first();
         if (!$dest) {
-            // If missing, go to Floor 1 map with a helpful message instead of "back()"
-            return redirect()
-                ->route('map.show', 'floor1')
-                ->with('status', "Destination checkpoint '{$slug}' not found. Add it on the correct floor via /map/coords/{floor}.");
+            return redirect()->route('map.show', 'floor1')
+                ->with('status', "Destination checkpoint '{$slug}' not found. Add it via /map/coords/{floor}.");
         }
 
         session([
@@ -24,51 +21,72 @@ class NavController extends Controller
             'nav.dest_name' => $dest->name,
         ]);
 
-        // 2) Ensure we have a current position
         if (!session()->has('nav.current_id')) {
-            // Try to use an ENTRANCE on the same floor as the destination
             $fallback = DB::table('checkpoints')
                 ->where('floor_id', $dest->floor_id)
                 ->where('type', 'entrance')
-                ->orderBy('id')
-                ->first();
-
-            // If none, try a global 'entrance-f1'
-            if (!$fallback) {
-                $fallback = DB::table('checkpoints')->where('slug', 'entrance-f1')->first();
-            }
-            // As a last resort, start at destination (so at least you see a marker)
-            if (!$fallback) {
-                $fallback = $dest;
-            }
+                ->orderBy('id')->first()
+                ?? DB::table('checkpoints')->where('slug', 'entrance-f1')->first()
+                ?? $dest;
             session(['nav.current_id' => $fallback->id]);
         }
 
-        // 3) Open the map of the user's CURRENT floor to draw the route
         $current = DB::table('checkpoints')->find(session('nav.current_id'));
         $floorSlug = DB::table('floors')->where('id', $current->floor_id)->value('slug') ?: 'floor1';
 
-        return redirect()->route('map.show', $floorSlug)->with('status', "Navigation started to {$dest->name}");
+        // s=1 asks the map page to auto-speak next instruction
+        return redirect()->route('map.show', [$floorSlug, 's' => 1])
+            ->with('status', "Navigation started to {$dest->name}");
     }
 
-    public function qr(string $checkpointSlug)
+    // NEW: handle QR that sets CURRENT (and optional ?to=dest slug)
+    public function qr(string $slug, Request $request)
     {
-        $cp = DB::table('checkpoints')->where('slug', $checkpointSlug)->first();
+        $cp = DB::table('checkpoints')->where('slug', $slug)->first();
         if (!$cp) abort(404, 'Checkpoint not found');
 
         session(['nav.current_id' => $cp->id]);
 
+        // Optional ?to=slug to set destination with the same scan
+        if ($request->filled('to')) {
+            $dest = DB::table('checkpoints')->where('slug', $request->query('to'))->first();
+            if ($dest) {
+                session(['nav.dest_slug' => $dest->slug, 'nav.dest_name' => $dest->name]);
+            }
+        }
+
         $floorSlug = DB::table('floors')->where('id', $cp->floor_id)->value('slug') ?? 'floor1';
-        return redirect()->route('map.show', $floorSlug)->with('status', "Location updated: {$cp->name}");
+        return redirect()->route('map.show', [$floorSlug, 's' => 1])
+            ->with('status', "Location updated: {$cp->name}");
+    }
+
+    // NEW: QR that encodes both current and destination in path
+    public function qrTo(string $slug, string $dest)
+    {
+        $cp = DB::table('checkpoints')->where('slug', $slug)->first();
+        if (!$cp) abort(404, 'Checkpoint not found');
+
+        session(['nav.current_id' => $cp->id]);
+
+        $destCp = DB::table('checkpoints')->where('slug', $dest)->first();
+        if ($destCp) session(['nav.dest_slug' => $destCp->slug, 'nav.dest_name' => $destCp->name]);
+
+        $floorSlug = DB::table('floors')->where('id', $cp->floor_id)->value('slug') ?? 'floor1';
+        return redirect()->route('map.show', [$floorSlug, 's' => 1])
+            ->with('status', $destCp ? "Location set: {$cp->name}. Navigating to {$destCp->name}" : "Location set: {$cp->name}");
+    }
+
+    // NEW: in-app QR scanner page
+    public function scan()
+    {
+        return view('nav.scan');
     }
 
     public function clear()
     {
         session()->forget(['nav.dest_slug', 'nav.dest_name', 'nav.current_id']);
-        // After clearing, go to the default map so you don't stay on an empty page
         return redirect()->route('map.show', 'floor1')->with('status', 'Navigation cleared');
     }
-
 
     public function set(Request $request)
     {
@@ -82,5 +100,4 @@ class NavController extends Controller
         $floorSlug = \DB::table('floors')->where('id', $cp->floor_id)->value('slug') ?? 'floor1';
         return redirect()->route('map.show', $floorSlug)->with('status', "Location set: {$cp->name}");
     }
-
 }

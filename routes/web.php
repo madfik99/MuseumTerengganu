@@ -4,6 +4,7 @@ use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\BlockController;
 use App\Http\Controllers\MapController;
 use App\Http\Controllers\NavController;
+use App\Http\Controllers\QrAdminController;
 
 Route::get('/', function () {
     return view('index');
@@ -18,6 +19,10 @@ Route::get('/home', function () {
 });
 
 
+
+
+// …
+Route::get('/admin/qrs', [QrAdminController::class, 'index'])->name('admin.qrs');
 
 
 Route::get('/block/{block}', [BlockController::class, 'gallery'])->name('block.gallery');
@@ -37,3 +42,10 @@ Route::get('/nav/clear', [NavController::class, 'clear'])->name('nav.clear');
 
 
 Route::post('/nav/set', [NavController::class, 'set'])->name('nav.set');
+
+
+
+
+Route::get('/qr/{slug}', [NavController::class, 'qr'])->name('nav.qr');
+Route::get('/qr/{slug}/to/{dest}', [NavController::class, 'qrTo'])->name('nav.qr.to'); // optional: location + destination
+Route::get('/scan', [NavController::class, 'scan'])->name('nav.scan');                  // in-app camera scanner
