@@ -33,7 +33,7 @@
           </li>
           <li><a href="#contact">Contact</a></li>
         </ul> --}}
-        <i class="mobile-nav-toggle d-xl-none bi bi-list"></i>
+        <i class="mobile-nav-toggle d-xl-none bi bi-list" style="display: none"></i>
       </nav>
 
       {{-- <a class="btn-getstarted" href="#about">Get Started</a> --}}

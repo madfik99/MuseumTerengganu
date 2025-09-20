@@ -167,17 +167,19 @@ class MapController extends Controller
         // normalize
         $v1x /= $len1; $v1y /= $len1;
         $v2x /= $len2; $v2y /= $len2;
-
-        // signed angle (radians) using atan2 of cross and dot
+        
+        // Y-DOWN screen coords: cross>0 means RIGHT, cross<0 means LEFT
         $cross = $v1x*$v2y - $v1y*$v2x;
         $dot   = $v1x*$v2x + $v1y*$v2y;
-        $angle = atan2($cross, $dot) * 180.0 / M_PI; // degrees
+        $angle = atan2($cross, $dot) * 180.0 / M_PI; // only for magnitude
 
-        // thresholds (tune as you like)
-        if (abs($angle) < 25) return 'continue straight';
-        if ($angle > 0)       return 'turn left';
-        return 'turn right';
+        // tune thresholds as you like
+        if (abs($angle) > 155) return 'make a U-turn';
+        if (abs($angle) < 25)  return 'continue straight';
+
+        return ($cross > 0) ? 'turn right' : 'turn left';
     }
+
 
 
 
